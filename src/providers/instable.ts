@@ -1,5 +1,6 @@
 import type { Config } from '../config.js';
 import type { QobuzProvider, QobuzStream, QobuzTrack, Quality } from '../types.js';
+import { upstreamRequest, jsonResponse } from './request.js';
 import { UpstreamError } from './http.js';
 
 type RecordValue = Record<string, unknown>;
@@ -32,42 +33,9 @@ export class InstableProvider implements QobuzProvider {
     const base = this.config.instableBaseUrl ?? 'https://arcod.xyz';
     const url = new URL(path.replace(/^\/+/, ''), base.endsWith('/') ? base : `${base}/`);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-    let lastError: unknown;
-    const maxAttempts = Math.max(this.config.upstreamRetries ?? 1, 2);
-    for (let attempt = 0; attempt <= maxAttempts; attempt += 1) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), Math.max(this.config.requestTimeoutMs, 15000));
-      try {
-        const response = await fetch(url, {
-          headers: {
-            accept: 'application/json',
-            'accept-language': 'en-US,en;q=0.9',
-            'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36',
-            referer: `${base.replace(/\/$/, '')}/`,
-            origin: base.replace(/\/$/, ''),
-          },
-          signal: controller.signal,
-        });
-        let body: unknown;
-        try { body = await response.json(); } catch { throw new UpstreamError(502, 'Instable returned invalid JSON'); }
-        if (!response.ok) {
-          const error = new UpstreamError(retryable(response.status) ? 502 : response.status === 404 ? 404 : 400, 'Instable request failed');
-          if (!retryable(response.status) || attempt >= maxAttempts) throw error;
-          lastError = error;
-        } else if (isRecord(body) && body.success === false) {
-          throw new UpstreamError(502, 'Instable request failed');
-        } else return body;
-      } catch (error) {
-        lastError = error;
-        if (error instanceof UpstreamError) {
-          if (error.status !== 502 || attempt >= maxAttempts) throw error;
-        }
-      } finally { clearTimeout(timeout); }
-      if (attempt < maxAttempts) {
-        await delay(200 * (2 ** attempt) + Math.floor(Math.random() * 100));
-      }
-    }
-    throw lastError instanceof UpstreamError ? lastError : new UpstreamError(502, 'Instable request failed');
+    const body = await upstreamRequest(this, this.config, url, { headers: { accept: 'application/json' } }, jsonResponse);
+    if (isRecord(body) && body.success === false) throw new UpstreamError(502);
+    return body;
   }
 }
 
@@ -93,5 +61,3 @@ function toTrack(raw: RecordValue): QobuzTrack | null {
 function qualityId(quality: Quality): string { return quality === 'LOSSLESS' ? '27' : '5'; }
 function mimeFormat(value: unknown): string | undefined { return typeof value === 'string' ? value.split('/').pop() : undefined; }
 function isRecord(value: unknown): value is RecordValue { return typeof value === 'object' && value !== null; }
-function retryable(status: number): boolean { return status === 408 || status === 425 || status === 429 || status >= 500; }
-function delay(ms: number): Promise<void> { return new Promise(resolve => setTimeout(resolve, ms)); }

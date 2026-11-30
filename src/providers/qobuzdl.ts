@@ -1,5 +1,6 @@
 import type { Config } from '../config.js';
 import type { QobuzProvider, QobuzStream, QobuzTrack, Quality } from '../types.js';
+import { upstreamRequest, jsonResponse } from './request.js';
 import { UpstreamError } from './http.js';
 
 type JsonRecord = Record<string, unknown>;
@@ -30,40 +31,12 @@ export class QobuzDlProvider implements QobuzProvider {
   private async request(path: string, params: Record<string, string>): Promise<unknown> {
     const url = new URL(path, this.config.apiBaseUrl);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-    let lastError: unknown;
-    const maxAttempts = Math.max(this.config.upstreamRetries ?? 1, 2);
-    for (let attempt = 0; attempt <= maxAttempts; attempt += 1) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), this.config.requestTimeoutMs);
-      try {
-        const response = await fetch(url, { headers: { accept: 'application/json' }, signal: controller.signal });
-        let body: unknown;
-        try { body = await response.json(); } catch { throw new UpstreamError(502, 'Qobuz-DL provider returned invalid JSON'); }
-        if (!response.ok) {
-          const error = new UpstreamError(retryableStatus(response.status) ? 502 : response.status === 404 ? 404 : 400, upstreamMessage(body));
-          if (!retryableStatus(response.status) || attempt >= maxAttempts) throw error;
-          lastError = error;
-        } else if (isRecord(body) && body.success === false) {
-          const error = new UpstreamError(502, upstreamMessage(body));
-          if (attempt >= maxAttempts) throw error;
-          lastError = error;
-        } else return body;
-      } catch (error) {
-        lastError = error;
-        if (error instanceof UpstreamError) {
-          if (error.status !== 502 || attempt >= maxAttempts) throw error;
-        }
-      } finally { clearTimeout(timeout); }
-      if (attempt < maxAttempts) {
-        await delay(200 * (2 ** attempt) + Math.floor(Math.random() * 100));
-      }
-    }
-    throw lastError instanceof UpstreamError ? lastError : new UpstreamError(502, 'Qobuz-DL provider request failed');
+    const body = await upstreamRequest(this, this.config, url, { headers: { accept: 'application/json' } }, jsonResponse);
+    if (isRecord(body) && body.success === false) throw new UpstreamError(502);
+    return body;
   }
 }
 
-function retryableStatus(status: number): boolean { return status === 408 || status === 425 || status === 429 || status >= 500; }
-function delay(ms: number): Promise<void> { return new Promise(resolve => setTimeout(resolve, ms)); }
 
 function qualityId(quality: Quality): string {
   // IDs verified from the Qobuz-DL route schema: 27, 7, 6, and 5.
@@ -93,7 +66,3 @@ function toTrack(raw: JsonRecord): QobuzTrack | null {
 }
 
 function isRecord(value: unknown): value is JsonRecord { return typeof value === 'object' && value !== null; }
-function upstreamMessage(body: unknown): string {
-  if (isRecord(body) && typeof body.error === 'string') return `Qobuz-DL upstream error: ${body.error}`;
-  return 'Qobuz-DL upstream request failed';
-}
