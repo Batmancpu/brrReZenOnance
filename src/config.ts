@@ -1,6 +1,11 @@
 export interface Config {
   host: string;
   port: number;
+  addonSecretPath: string;
+  debugLogs: boolean;
+  disableSupabase: boolean;
+  searchDeadlineMs: number;
+  streamDeadlineMs: number;
   requestTimeoutMs: number;
   upstreamRetries: number;
   cacheTtlMs: number;
@@ -26,10 +31,20 @@ export interface Config {
 }
 
 const positiveInt = (name: string, fallback: number): number => {
-  const value = Number(process.env[name] ?? fallback);
+  const raw = process.env[name]?.trim();
+  const value = raw ? Number(raw) : fallback;
   if (!Number.isInteger(value) || value <= 0) throw new Error(`${name} must be a positive integer`);
   return value;
 };
+
+const nonNegativeInt = (name: string, fallback: number): number => {
+  const raw = process.env[name]?.trim();
+  const value = raw ? Number(raw) : fallback;
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${name} must be a non-negative integer`);
+  return value;
+};
+
+const enabled = (name: string): boolean => process.env[name]?.trim().toLowerCase() === 'true';
 
 export function loadConfig(): Config {
   const provider = (process.env.QOBUZ_PROVIDER ?? 'multi').toLowerCase();
@@ -41,8 +56,13 @@ export function loadConfig(): Config {
   return {
     host: process.env.HOST ?? '0.0.0.0',
     port: positiveInt('PORT', Number(process.env.SERVER_PORT) || 3000),
-    requestTimeoutMs: positiveInt('REQUEST_TIMEOUT_MS', 6000),
-    upstreamRetries: positiveInt('UPSTREAM_RETRIES', 1),
+    addonSecretPath: process.env.ADDON_SECRET_PATH?.trim() ?? '',
+    debugLogs: enabled('DEBUG_LOGS'),
+    disableSupabase: enabled('DISABLE_SUPABASE'),
+    requestTimeoutMs: positiveInt('REQUEST_TIMEOUT_MS', 3500),
+    searchDeadlineMs: positiveInt('SEARCH_DEADLINE_MS', 7000),
+    streamDeadlineMs: positiveInt('STREAM_DEADLINE_MS', 6500),
+    upstreamRetries: nonNegativeInt('UPSTREAM_RETRIES', 1),
     cacheTtlMs: positiveInt('CACHE_TTL_SECONDS', 300) * 1000,
     idSecret: process.env.QOBUZ_ID_SECRET ?? 'qobuz-bitchord-id-secret-v1',
     provider,

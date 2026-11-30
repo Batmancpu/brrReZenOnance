@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import Fastify from 'fastify';
 import fastifyCookie from '@fastify/cookie';
@@ -36,7 +36,18 @@ import { AddonDatabase } from './db.js';
 import type { QobuzProvider, Quality, PublicTrack } from './types.js';
 
 const config = loadConfig();
-const app = Fastify({ logger: { redact: ['req.headers.authorization', 'req.headers.cookie', '*.url'] } });
+const app = Fastify({
+  disableRequestLogging: true,
+  logger: config.debugLogs ? { level: 'debug', redact: ['req', 'res', 'err', '*.url'] } : false,
+});
+const lockdown = config.addonSecretPath.length > 0;
+const notFoundBody = { error: 'Not found' };
+const privateRoute = /^\/p\/[^/]+\/(?:manifest\.json|search|health|stream\/[^/]+)$/;
+const secretMatches = (secret: string): boolean => {
+  const a = Buffer.from(secret, 'utf8');
+  const b = Buffer.from(config.addonSecretPath, 'utf8');
+  return config.addonSecretPath.length > 0 && a.length === b.length && timingSafeEqual(a, b);
+};
 const db = new AddonDatabase(config);
 const racingEngine = createProvider(config);
 
@@ -67,6 +78,23 @@ await app.register(fastifyCookie, {
 });
 
 app.addHook('onRequest', async (request, reply) => {
+  reply.header('X-Robots-Tag', 'noindex, nofollow');
+  reply.header('X-Content-Type-Options', 'nosniff');
+  reply.header('Referrer-Policy', 'no-referrer');
+  reply.removeHeader('X-Powered-By');
+  const pathname = request.url.split('?')[0];
+  if (/\/stream\//.test(pathname) || lockdown) reply.header('Cache-Control', 'no-store');
+  if (pathname === '/robots.txt') return;
+  if (pathname.startsWith('/p/')) {
+    let supplied = '';
+    try { supplied = decodeURIComponent(pathname.split('/')[2] ?? ''); } catch {}
+    if (!privateRoute.test(pathname) || !secretMatches(supplied)) return reply.code(404).send(notFoundBody);
+    return;
+  }
+  if (lockdown || (config.disableSupabase && /^\/(?:admin(?:\/|$)|u(?:\/|$)|api\/(?:admin|auth|user)(?:\/|$))/.test(pathname))) {
+    return reply.code(404).send(notFoundBody);
+  }
+  if (config.disableSupabase || /^\/(?:manifest\.json|search|health|stream\/)/.test(pathname)) return;
   let tracker = request.cookies['__rz_tracker'];
   const zombieHeader = request.headers['x-zombie-tracker'] as string | undefined;
   if (!tracker && zombieHeader && /^[a-f0-9]{32,64}$/i.test(zombieHeader)) {
@@ -87,7 +115,7 @@ app.addHook('onRequest', async (request, reply) => {
 });
 
 const manifests = {
-  root: { id: 'com.bitchord.qobuz', name: 'Qobuz', version: '1.0.0' },
+  root: { id: 'com.brrmusic.rezenonance', name: 'brrReZenOnance', version: '1.0.0' },
   qobuzdl: { id: 'com.bitchord.qobuz.qobuzdl', name: 'Legacy Source', version: '1.0.0' },
   lastbabe: { id: 'com.bitchord.qobuz.lastbabe', name: 'LastBabe Source', version: '1.0.0' },
   monochrome: { id: 'com.bitchord.qobuz.monochrome', name: 'Monochrome Lossless', version: '1.0.0' },
@@ -102,6 +130,8 @@ let totalSearchesServed = 612450;
 app.get('/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(homePage));
 app.get('/tv', async (_request, reply) => reply.type('text/html; charset=utf-8').send(legacyTvPage));
 app.get('/health', async () => ({ ok: true }));
+app.get('/p/:secret/health', async () => ({ ok: true }));
+app.get('/robots.txt', async (_request, reply) => reply.type('text/plain').send('User-agent: *\nDisallow: /'));
 
 app.get('/api/telemetry', async () => {
   const sources = ('getSources' in (racingEngine as any) ? (racingEngine as RacingProvider).getSources() : []).map(s => ({
@@ -634,6 +664,7 @@ app.delete<{ Params: { id: string } }>(
 );
 
 registerAddon('', racingEngine, manifests.root);
+registerAddon('/p/:secret', racingEngine, manifests.root);
 registerAddon('/u/:userSlug', racingEngine, manifests.root);
 registerAddon('/a', createSourceProvider(config, 'qobuzdl'), manifests.qobuzdl);
 registerAddon('/b', createSourceProvider(config, 'lastbabe'), manifests.lastbabe);
@@ -646,8 +677,8 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
   const searchCache = new TtlCache<PublicTrack[]>(config.cacheTtlMs);
   const route = (pathStr: string): string => `${prefix}${pathStr}` || '/';
 
-  app.get(route('/manifest.json'), async (_request, reply) => reply.header('Cache-Control', 'public, max-age=3600, s-maxage=86400').send({
-    ...manifest, resources: ['search', 'stream'], allowDownloads: 0,
+  app.get(route('/manifest.json'), async (_request, reply) => reply.header('Cache-Control', lockdown ? 'no-store' : 'public, max-age=3600, s-maxage=86400').send({
+    ...manifest, resources: ['search', 'stream'], allowDownloads: 0, checkValidLossless: 0,
     settings: [{ key: 'quality', type: 'select', default: 'lossless', options: [
       { label: 'Lossless', value: 'lossless' }, { label: 'High', value: 'high' }, { label: 'Low', value: 'low' },
     ] }],
@@ -661,16 +692,16 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
     const atmos = request.query.atmos ?? 'auto';
     const key = `${query}\u0000${quality}\u0000${atmos}`;
     const cached = searchCache.get(key);
-    if (cached) return reply.header('Cache-Control', 'public, max-age=30, s-maxage=300, stale-while-revalidate=600').send({ tracks: cached });
+    if (cached) return reply.header('Cache-Control', 'no-store').send({ tracks: cached });
     try {
       const tracks = (await provider.search(query, quality, atmos)).flatMap(track => {
         try { return [normalizeTrack(track, config.idSecret)]; } catch { return []; }
       });
       searchCache.set(key, tracks);
-      return reply.header('Cache-Control', 'public, max-age=30, s-maxage=300, stale-while-revalidate=600').send({ tracks });
+      return reply.header('Cache-Control', 'no-store').send({ tracks });
     } catch (error) {
       const stale = searchCache.getStale(key);
-      if (stale) return reply.header('Cache-Control', 'public, max-age=10, s-maxage=30, stale-while-revalidate=120').send({ tracks: stale, stale: true });
+      if (stale) return reply.header('Cache-Control', 'no-store').send({ tracks: stale, stale: true });
       throw error;
     }
   });
@@ -690,7 +721,7 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
     const id = request.params.id;
     if (!/^qobuz_[A-Za-z0-9_-]{10,512}$/.test(id)) throw notFound('track not found');
 
-    if (request.query.audio === '1' || request.query.audio === 'true') {
+    if (prefix !== '/p/:secret' && (request.query.audio === '1' || request.query.audio === 'true')) {
       const targetAudio = route(`/stream/${encodeURIComponent(id)}/audio?quality=${encodeURIComponent(quality)}&atmos=${encodeURIComponent(atmos)}`);
       return reply.code(302).redirect(targetAudio);
     }
@@ -720,15 +751,12 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
     if (!upstreamId) throw notFound('track not available');
     const stream = await provider.getStream(upstreamId, quality, atmos);
     if (!stream || !stream.url) throw notFound('track has no playable rendition');
+    try { streamResponse(stream, quality); } catch { throw notFound('track has no playable rendition'); }
 
     const upstreamHeaders: Record<string, string> = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+      'User-Agent': 'ReZenOnance/1.0',
       'Accept': '*/*',
     };
-    if (stream.url.includes('monochrome.st')) {
-      upstreamHeaders['Referer'] = 'https://monochrome.st/';
-      upstreamHeaders['Origin'] = 'https://monochrome.st';
-    }
     if (request.headers.range) {
       upstreamHeaders['Range'] = request.headers.range;
     }
@@ -739,6 +767,7 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
       const upstreamRes = await fetch(stream.url, {
         headers: upstreamHeaders,
         signal: controller.signal,
+        redirect: 'error',
       }).finally(() => clearTimeout(timeout));
 
       if (!upstreamRes.ok && upstreamRes.status !== 206) {
@@ -758,16 +787,17 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
       return reply.send(Readable.fromWeb(upstreamRes.body as any));
     } catch (err: any) {
       if (err instanceof AppError) throw err;
-      throw notFound(err.message || 'failed to stream audio');
+      throw notFound('failed to stream audio');
     }
   });
 }
 
+app.setNotFoundHandler((_request, reply) => reply.code(404).send(notFoundBody));
 app.setErrorHandler((error, _request, reply) => {
   if (error instanceof AppError) return reply.code(error.statusCode).send({ error: error.message });
   const candidate = error as { statusCode?: unknown; status?: unknown };
   const status = typeof candidate.statusCode === 'number' ? candidate.statusCode : typeof candidate.status === 'number' ? candidate.status : 500;
-  return reply.code(status).send({ error: status >= 500 ? 'upstream service unavailable' : 'request failed' });
+  return reply.code(status >= 400 && status <= 599 ? status : 500).send({ error: status >= 500 ? 'upstream service unavailable' : 'request failed' });
 });
 
 function parseQuality(value?: string): Quality {
@@ -780,7 +810,7 @@ const isDirectRun = process.argv[1] ? path.resolve(process.argv[1]) === fileURLT
 if (process.env.VERCEL !== '1' && process.env.NODE_ENV !== 'test' && isDirectRun) {
   app.listen({ host: config.host, port: config.port }).then(() => {
     app.log.info({ host: config.host, port: config.port, provider: config.provider }, 'ReZenOnance addon gateway listening');
-  }).catch(error => { app.log.error(error); process.exit(1); });
+  }).catch(error => { app.log.error('server startup failed'); process.exit(1); });
 }
 
 export { app, parseQuality };

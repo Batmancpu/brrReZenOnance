@@ -71,7 +71,7 @@ export class AddonDatabase {
     const url = process.env.SUPABASE_URL ?? this.config.supabaseUrl;
     const key = process.env.SUPABASE_KEY ?? this.config.supabaseKey;
     this.timeoutMs = process.env.NODE_ENV === 'test' ? 600 : 2000;
-    if (url && key && process.env.DISABLE_SUPABASE !== 'true') {
+    if (url && key && !this.config.disableSupabase && !this.config.addonSecretPath) {
       try {
         this.client = createClient(url, key, {
           auth: { persistSession: false },

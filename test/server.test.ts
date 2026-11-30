@@ -42,7 +42,7 @@ test('GET /manifest.json returns valid BitChord contract', async () => {
   const res = await app.inject({ method: 'GET', url: '/manifest.json' });
   assert.equal(res.statusCode, 200);
   const data = JSON.parse(res.payload);
-  assert.equal(data.id, 'com.bitchord.qobuz');
+  assert.equal(data.id, 'com.brrmusic.rezenonance');
   assert.deepEqual(data.resources, ['search', 'stream']);
   assert.equal(data.allowDownloads, 0);
   assert.ok(Array.isArray(data.settings));
@@ -52,7 +52,7 @@ test('GET /u/:userSlug/manifest.json returns valid personal gateway manifest', a
   const res = await app.inject({ method: 'GET', url: '/u/user-abc-123/manifest.json' });
   assert.equal(res.statusCode, 200);
   const data = JSON.parse(res.payload);
-  assert.equal(data.id, 'com.bitchord.qobuz');
+  assert.equal(data.id, 'com.brrmusic.rezenonance');
   assert.deepEqual(data.resources, ['search', 'stream']);
   assert.equal(data.allowDownloads, 0);
 });
