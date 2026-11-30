@@ -101,8 +101,8 @@ test('GET /api/auth/config returns Supabase config', async () => {
   const res = await app.inject({ method: 'GET', url: '/api/auth/config' });
   assert.equal(res.statusCode, 200);
   const data = JSON.parse(res.payload);
-  assert.ok(data.supabaseUrl);
-  assert.ok(data.supabaseKey);
+  assert.equal(data.supabaseUrl, config.supabaseUrl);
+  assert.equal(data.supabaseKey, config.supabaseKey);
 });
 
 test('POST /api/user/claim-addon enforces anti-sybil and sets __rz_tracker cookie', async () => {

@@ -1,6 +1,6 @@
 import type { QobuzTrack } from './types.js';
 
-const labels = /\b(?:t-series|zee music company|sony music india|tips official|saregama|speed records|desi music factory)\b|\b(?:records|recordings|music company|music india|entertainment|official|label|studios|productions|music label)\s*$/i;
+const labels = /\b(?:t-series|zee music company|sony music india|tips official|saregama|speed records|desi music factory)\b|\b(?:records|recordings|music company|music india|entertainment|official|label|studios|productions|music label|films|company|music)\s*$/i;
 const noise = /[\[(]\s*(?:official(?: music)? (?:video|audio)|lyrical(?: video)?|full (?:video|song|audio)|visualizer|audio|video song|4k|hd)\s*[\])]/gi;
 
 export function sanitizeSearchQuery(rawQuery: string): string {

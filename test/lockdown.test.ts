@@ -7,7 +7,7 @@ test('private manifest and health, bare 404 elsewhere', async () => {
   process.env.QOBUZ_PROVIDER = 'stub';
   const { app } = await import('../src/server.js');
   try {
-    for (const url of ['/', '/manifest.json', '/search', '/stream/abc', '/admin', '/u/demo/manifest.json', '/p/wrong-secret/manifest.json', '/unknown', '/api/auth/config', '/tv']) {
+    for (const url of ['/', '/manifest.json', '/search', '/stream/abc', '/admin', '/u/demo/manifest.json', '/p/wrong-secret/manifest.json', '/p/%ZZ/manifest.json', '/p//manifest.json', '/unknown', '/api/auth/config', '/tv']) {
       const res = await app.inject(url);
       assert.equal(res.statusCode, 404, url);
       assert.deepEqual(res.json(), { error: 'Not found' });

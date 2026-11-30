@@ -68,8 +68,8 @@ export async function upstreamRequest<T>(
       }
       let result: T;
       try { result = await parse(response); }
-      catch {
-        retryable = controller.signal.aborted;
+      catch (error) {
+        retryable = controller.signal.aborted || error instanceof TypeError;
         throw new UpstreamError(retryable ? 504 : 502, 'invalid upstream response');
       }
       parent?.throwIfAborted();

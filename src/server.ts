@@ -40,6 +40,16 @@ import { withDeadline } from './providers/request.js';
 const config = loadConfig();
 const app = Fastify({
   disableRequestLogging: true,
+  routerOptions: { maxParamLength: 4112 },
+  frameworkErrors(_error, _request, reply) {
+    reply.header('X-Robots-Tag', 'noindex, nofollow');
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('Cache-Control', 'no-store');
+    reply.removeHeader('X-Powered-By');
+    if (config.addonSecretPath) return reply.code(404).send({ error: 'Not found' });
+    return reply.code(400).send({ error: 'request failed' });
+  },
   logger: config.debugLogs ? { level: 'debug', redact: ['req', 'res', 'err', '*.url'] } : false,
 });
 const lockdown = config.addonSecretPath.length > 0;
@@ -233,7 +243,7 @@ app.get('/api/auth/google/login', async (request, reply) => {
 
 app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/api/auth/google/callback', async (request, reply) => {
   if (request.query.error) {
-    return reply.redirect('/?auth_error=' + encodeURIComponent(request.query.error));
+    return reply.redirect('/?auth_error=' + encodeURIComponent('Authentication failed'));
   }
   const { code, state } = request.query;
   const savedState = request.cookies['__rz_oauth_state'];
@@ -270,7 +280,7 @@ app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/ap
     });
     return reply.redirect('/?auth=success');
   } catch (err: any) {
-    return reply.redirect('/?auth_error=' + encodeURIComponent(err.message || 'Google authentication failed'));
+    return reply.redirect('/?auth_error=' + encodeURIComponent('Google authentication failed'));
   }
 });
 
@@ -292,7 +302,7 @@ app.get('/api/auth/discord/login', async (request, reply) => {
 
 app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/api/auth/discord/callback', async (request, reply) => {
   if (request.query.error) {
-    return reply.redirect('/?auth_error=' + encodeURIComponent(request.query.error));
+    return reply.redirect('/?auth_error=' + encodeURIComponent('Authentication failed'));
   }
   const { code, state } = request.query;
   const savedState = request.cookies['__rz_oauth_state'];
@@ -329,7 +339,7 @@ app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/ap
     });
     return reply.redirect('/?auth=success');
   } catch (err: any) {
-    return reply.redirect('/?auth_error=' + encodeURIComponent(err.message || 'Discord authentication failed'));
+    return reply.redirect('/?auth_error=' + encodeURIComponent('Discord authentication failed'));
   }
 });
 
@@ -486,7 +496,7 @@ app.post<{ Body?: { email?: string; customSlug?: string; zombieTracker?: string;
       ) {
         return reply.code(403).send({ ok: false, error: message, code: 'SYBIL_DETECTED' });
       }
-      return reply.code(400).send({ ok: false, error: message });
+      return reply.code(400).send({ ok: false, error: 'Could not claim addon' });
     }
   }
 );
@@ -606,7 +616,7 @@ app.post<{ Body?: { manifestUrl?: string } }>(
 
     const result = await benchmarkAndVerifyAddon(manifestUrl, config);
     if (!result.ok) {
-      return reply.code(400).send({ ok: false, error: result.error });
+      return reply.code(400).send({ ok: false, error: 'Provider verification failed' });
     }
 
     const dynamicSource = {
@@ -665,6 +675,8 @@ app.delete<{ Params: { id: string } }>(
   }
 );
 
+const searchCache = new TtlCache<PublicTrack[]>(Math.min(config.cacheTtlMs, 300_000), 200);
+const streamCache = new TtlCache<QobuzStream | null>(180_000, 200);
 registerAddon('', racingEngine, manifests.root);
 registerAddon('/p/:secret', racingEngine, manifests.root);
 registerAddon('/u/:userSlug', racingEngine, manifests.root);
@@ -676,10 +688,10 @@ registerAddon('/e', createSourceProvider(config, 'eljohnzc'), manifests.eljohnzc
 registerAddon('/f', createSourceProvider(config, 'instable'), manifests.instable);
 
 function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: string; name: string; version: string }): void {
-  const searchCache = new TtlCache<PublicTrack[]>(Math.min(config.cacheTtlMs, 300_000), 200);
-  const streamCache = new TtlCache<QobuzStream | null>(180_000, 200);
+  // Root, private and guest routes use the same engine and share a bounded cache.
+  const namespace = manifest.id;
   const resolveStream = (upstreamId: string, quality: Quality, atmos: string) => streamCache.getOrLoad(
-    JSON.stringify([upstreamId, quality, atmos]),
+    JSON.stringify([namespace, upstreamId, quality, atmos]),
     () => withDeadline(config.streamDeadlineMs, async () => {
       const stream = await provider.getStream(upstreamId, quality, atmos);
       if (!stream) return null;
@@ -702,7 +714,7 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
     if (!query) throw badRequest('q is required');
     const quality = parseQuality(request.query.quality);
     const atmos = request.query.atmos ?? 'auto';
-    const key = JSON.stringify([query, quality, atmos]);
+    const key = JSON.stringify([namespace, query, quality, atmos]);
     const tracks = await searchCache.getOrLoad(key, () => withDeadline(config.searchDeadlineMs, async () => {
       const started = Date.now();
       const sanitized = sanitizeSearchQuery(query) || query;
@@ -720,7 +732,6 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
       return results;
     }), results => results.length > 0);
     return reply.header('Cache-Control', 'no-store').send({ tracks });
-
   });
 
   app.get<{ Params: { id: string; userSlug?: string }; Querystring: { quality?: string; atmos?: string; audio?: string } }>(route('/stream/:id'), async (request, reply) => {
