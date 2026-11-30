@@ -33,7 +33,9 @@ import {
   fetchDiscordProfile,
 } from './auth.js';
 import { AddonDatabase } from './db.js';
-import type { QobuzProvider, Quality, PublicTrack } from './types.js';
+import type { QobuzProvider, Quality, PublicTrack, QobuzStream } from './types.js';
+import { sanitizeSearchQuery, fallbackSearchQuery, rankSearchResults } from './searchNormalize.js';
+import { withDeadline } from './providers/request.js';
 
 const config = loadConfig();
 const app = Fastify({
@@ -674,10 +676,20 @@ registerAddon('/e', createSourceProvider(config, 'eljohnzc'), manifests.eljohnzc
 registerAddon('/f', createSourceProvider(config, 'instable'), manifests.instable);
 
 function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: string; name: string; version: string }): void {
-  const searchCache = new TtlCache<PublicTrack[]>(config.cacheTtlMs);
+  const searchCache = new TtlCache<PublicTrack[]>(Math.min(config.cacheTtlMs, 300_000), 200);
+  const streamCache = new TtlCache<QobuzStream | null>(180_000, 200);
+  const resolveStream = (upstreamId: string, quality: Quality, atmos: string) => streamCache.getOrLoad(
+    JSON.stringify([upstreamId, quality, atmos]),
+    () => withDeadline(config.streamDeadlineMs, async () => {
+      const stream = await provider.getStream(upstreamId, quality, atmos);
+      if (!stream) return null;
+      try { return streamResponse(stream, quality); } catch { return null; }
+    }),
+    stream => stream !== null,
+  );
   const route = (pathStr: string): string => `${prefix}${pathStr}` || '/';
 
-  app.get(route('/manifest.json'), async (_request, reply) => reply.header('Cache-Control', lockdown ? 'no-store' : 'public, max-age=3600, s-maxage=86400').send({
+  app.get(route('/manifest.json'), async (_request, reply) => reply.header('Cache-Control', 'no-store').send({
     ...manifest, resources: ['search', 'stream'], allowDownloads: 0, checkValidLossless: 0,
     settings: [{ key: 'quality', type: 'select', default: 'lossless', options: [
       { label: 'Lossless', value: 'lossless' }, { label: 'High', value: 'high' }, { label: 'Low', value: 'low' },
@@ -690,20 +702,25 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
     if (!query) throw badRequest('q is required');
     const quality = parseQuality(request.query.quality);
     const atmos = request.query.atmos ?? 'auto';
-    const key = `${query}\u0000${quality}\u0000${atmos}`;
-    const cached = searchCache.get(key);
-    if (cached) return reply.header('Cache-Control', 'no-store').send({ tracks: cached });
-    try {
-      const tracks = (await provider.search(query, quality, atmos)).flatMap(track => {
-        try { return [normalizeTrack(track, config.idSecret)]; } catch { return []; }
-      });
-      searchCache.set(key, tracks);
-      return reply.header('Cache-Control', 'no-store').send({ tracks });
-    } catch (error) {
-      const stale = searchCache.getStale(key);
-      if (stale) return reply.header('Cache-Control', 'no-store').send({ tracks: stale, stale: true });
-      throw error;
-    }
+    const key = JSON.stringify([query, quality, atmos]);
+    const tracks = await searchCache.getOrLoad(key, () => withDeadline(config.searchDeadlineMs, async () => {
+      const started = Date.now();
+      const sanitized = sanitizeSearchQuery(query) || query;
+      const search = async (term: string): Promise<PublicTrack[]> => {
+        const found = await provider.search(term, quality, atmos);
+        return rankSearchResults(sanitized, found, query).flatMap(track => {
+          try { return [normalizeTrack(track, config.idSecret)]; } catch { return []; }
+        });
+      };
+      let results = await search(sanitized);
+      const fallback = fallbackSearchQuery(query, sanitized);
+      if (!results.length && fallback && fallback !== sanitized && config.searchDeadlineMs - (Date.now() - started) >= 2000) {
+        results = await search(fallback);
+      }
+      return results;
+    }), results => results.length > 0);
+    return reply.header('Cache-Control', 'no-store').send({ tracks });
+
   });
 
   app.get<{ Params: { id: string; userSlug?: string }; Querystring: { quality?: string; atmos?: string; audio?: string } }>(route('/stream/:id'), async (request, reply) => {
@@ -719,7 +736,7 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
     const quality = parseQuality(request.query.quality);
     const atmos = request.query.atmos ?? 'auto';
     const id = request.params.id;
-    if (!/^qobuz_[A-Za-z0-9_-]{10,512}$/.test(id)) throw notFound('track not found');
+    if (!/^qobuz_[A-Za-z0-9_-]{10,4096}$/.test(id)) throw notFound('track not found');
 
     if (prefix !== '/p/:secret' && (request.query.audio === '1' || request.query.audio === 'true')) {
       const targetAudio = route(`/stream/${encodeURIComponent(id)}/audio?quality=${encodeURIComponent(quality)}&atmos=${encodeURIComponent(atmos)}`);
@@ -728,7 +745,7 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
 
     const upstreamId = upstreamIdFromPublicId(id, config.idSecret);
     if (!upstreamId) throw notFound('track not available');
-    const stream = await provider.getStream(upstreamId, quality, atmos);
+    const stream = await resolveStream(upstreamId, quality, atmos);
     if (!stream) throw notFound('track not available');
     try { return reply.send(streamResponse(stream, quality)); } catch { throw notFound('track has no playable rendition'); }
   });
@@ -746,10 +763,10 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
     const quality = parseQuality(request.query.quality);
     const atmos = request.query.atmos ?? 'auto';
     const id = request.params.id;
-    if (!/^qobuz_[A-Za-z0-9_-]{10,512}$/.test(id)) throw notFound('track not found');
+    if (!/^qobuz_[A-Za-z0-9_-]{10,4096}$/.test(id)) throw notFound('track not found');
     const upstreamId = upstreamIdFromPublicId(id, config.idSecret);
     if (!upstreamId) throw notFound('track not available');
-    const stream = await provider.getStream(upstreamId, quality, atmos);
+    const stream = await resolveStream(upstreamId, quality, atmos);
     if (!stream || !stream.url) throw notFound('track has no playable rendition');
     try { streamResponse(stream, quality); } catch { throw notFound('track has no playable rendition'); }
 

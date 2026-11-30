@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { app } from '../src/server.js';
+// Exercise legacy portal behavior with the in-memory database, never a live Supabase.
+process.env.ADDON_SECRET_PATH = '';
+process.env.DISABLE_SUPABASE = 'false';
+process.env.SUPABASE_URL = '';
+process.env.SUPABASE_KEY = '';
+const { app } = await import('../src/server.js');
 import { publicId } from '../src/normalize.js';
 import { loadConfig } from '../src/config.js';
 
@@ -45,6 +50,7 @@ test('GET /manifest.json returns valid BitChord contract', async () => {
   assert.equal(data.id, 'com.brrmusic.rezenonance');
   assert.deepEqual(data.resources, ['search', 'stream']);
   assert.equal(data.allowDownloads, 0);
+  assert.equal(data.checkValidLossless, 0);
   assert.ok(Array.isArray(data.settings));
 });
 
