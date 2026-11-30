@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
 import { loadConfig, type Config } from './config.js';
 import { homePage, legacyTvPage } from './home.js';
@@ -41,7 +41,8 @@ const config = loadConfig();
 const app = Fastify({
   disableRequestLogging: true,
   routerOptions: { maxParamLength: 4112 },
-  frameworkErrors(_error, _request, reply) {
+  frameworkErrors(_error, _request, genericReply) {
+    const reply = genericReply as unknown as FastifyReply;
     reply.header('X-Robots-Tag', 'noindex, nofollow');
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Referrer-Policy', 'no-referrer');

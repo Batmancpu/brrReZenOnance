@@ -5,8 +5,8 @@ const noise = /[\[(]\s*(?:official(?: music)? (?:video|audio)|lyrical(?: video)?
 
 export function sanitizeSearchQuery(rawQuery: string): string {
   const text = rawQuery.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-')
-    .replace(/[\[(]\s*from\s+["'][^"']+["']\s*[\])]/gi, ' ')
-    .replace(/\s*-\s*from\s+["'][^"']+["']/gi, ' ')
+    .replace(/[\[(]\s*from\s+(["'])(.*?)\1\s*[\])]/gi, ' ')
+    .replace(/\s*-\s*from\s+(["'])(.*?)\1/gi, ' ')
     .replace(noise, ' ')
     .replace(/\b(?:feat(?:uring)?|ft)\.?\s+/gi, ', ')
     .replace(/\s*,\s*,+/g, ', ');
@@ -22,11 +22,12 @@ export function fallbackSearchQuery(raw: string, sanitized: string): string | un
     const artists = parts[parts.length - 1].split(/\s*(?:,|&)\s*/).filter(Boolean);
     if (artists.length > 1) return parts.slice(0, -1).join(' - ') + ' ' + artists[0];
   }
-  // With a flat query, a comma is a useful artist-list boundary; ampersands
-  // alone can be part of a legitimate song title.
-  if (parts.length === 1 && sanitized.includes(',')) {
-    const primary = sanitized.split(',')[0].trim();
-    if (primary && primary !== sanitized) return primary;
+  // Flat YouTube queries often omit the title/artist delimiter. Try one
+  // simplified version only after the original search has returned no tracks.
+  if (parts.length === 1) {
+    const artists = sanitized.split(/\s*,\s*|\s+&\s+/);
+    const primary = artists[0].trim();
+    if (artists.length > 1 && primary && (sanitized.includes(',') || primary.split(/\s+/).length > 1)) return primary;
   }
   return raw.trim() !== sanitized ? raw.trim() : undefined;
 }

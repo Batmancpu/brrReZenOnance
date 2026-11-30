@@ -98,7 +98,7 @@ export class RacingProvider implements QobuzProvider {
             const old = this.circuits.get(source.id);
             const failures = old && (!old.until || old.until > Date.now()) ? old.failures + 1 : 1;
             const limited = error instanceof UpstreamError && error.status === 429;
-            if (error instanceof UpstreamError && error.status >= 400 && error.status < 500 && !limited) {
+            if (error instanceof UpstreamError && error.status >= 400 && error.status < 500 && error.status !== 408 && !limited) {
               this.circuits.delete(source.id);
             } else {
               this.circuits.set(source.id, { failures, until: limited || failures >= 3 ? Date.now() + 60_000 : 0 });

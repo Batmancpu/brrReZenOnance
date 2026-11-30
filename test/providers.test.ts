@@ -163,3 +163,49 @@ test('HTTP adapters use neutral headers, do not retry 429, and abort losing fetc
     assert.equal(loserAborted, true);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+test('per-attempt retry policy, three-failure breaker, and overall deadline', async () => {
+  const { HttpQobuzProvider } = await import('../src/providers/http.js');
+  const { withDeadline } = await import('../src/providers/request.js');
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+  const config = { ...loadConfig(), provider: 'http' as const, apiBaseUrl: 'https://provider.example', searchPath: '/search', streamPath: '/stream/{id}', requestTimeoutMs: 1000, upstreamRetries: 1 };
+  let status = 400;
+  let calls = 0;
+  let aborted = false;
+  try {
+    globalThis.fetch = (async (_input, init) => {
+      calls++;
+      if (status === 0) return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => { aborted = true; reject(init.signal?.reason); }, { once: true });
+      });
+      return new Response(status === 200 ? '{"tracks":[]}' : '', { status });
+    }) as typeof fetch;
+    const provider = new HttpQobuzProvider(config);
+    for (const code of [400, 404]) {
+      status = code;
+      const before = calls;
+      await assert.rejects(provider.search('Song', 'LOSSLESS', 'auto'), { status: code });
+      assert.equal(calls - before, 1);
+    }
+    status = 503;
+    const before = calls;
+    await assert.rejects(provider.search('Song', 'LOSSLESS', 'auto'), { status: 503 });
+    assert.equal(calls - before, 2);
+    await assert.rejects(provider.search('Song', 'LOSSLESS', 'auto'), { status: 503 });
+    assert.equal(calls - before, 3);
+    await assert.rejects(provider.search('Song', 'LOSSLESS', 'auto'), { status: 429 });
+    assert.equal(calls - before, 3);
+    const now = originalNow();
+    Date.now = () => now + 61_000;
+    status = 200;
+    assert.deepEqual(await provider.search('Song', 'LOSSLESS', 'auto'), []);
+    Date.now = originalNow;
+    status = 0;
+    await assert.rejects(withDeadline(25, () => new HttpQobuzProvider(config).search('Song', 'LOSSLESS', 'auto')), { status: 504 });
+    assert.equal(aborted, true);
+  } finally {
+    Date.now = originalNow;
+    globalThis.fetch = originalFetch;
+  }
+});

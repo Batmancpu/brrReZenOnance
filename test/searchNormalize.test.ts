@@ -8,6 +8,9 @@ test('removes metadata noise while keeping the artist and legitimate title', () 
   assert.equal(sanitizeSearchQuery('Song [Official Audio] | T-Series'), 'Song');
   assert.equal(sanitizeSearchQuery('You & I (Live)'), 'You & I (Live)');
   assert.equal(fallbackSearchQuery('Song - A, B & C', 'Song - A, B & C'), 'Song A');
+  assert.equal(fallbackSearchQuery('Payal Yo Yo Honey Singh & Another Artist', 'Payal Yo Yo Honey Singh & Another Artist'), 'Payal Yo Yo Honey Singh');
+  assert.equal(fallbackSearchQuery('You & I', 'You & I'), undefined);
+  assert.equal(sanitizeSearchQuery('Song (From "Rock \'n\' Roll")'), 'Song');
   assert.equal(fallbackSearchQuery(raw, sanitizeSearchQuery(raw)), raw);
 });
 test('penalizes unwanted versions but honors explicit requests', () => {

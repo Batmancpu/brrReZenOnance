@@ -52,6 +52,7 @@ function absoluteUrl(value?: string): string | undefined {
 
 export function isPublicHttpsUrl(value: string): boolean {
   try {
+    if (!/^https:\/\//i.test(value)) return false;
     const url = new URL(value);
     if (url.protocol !== 'https:' || url.username || url.password) return false;
     const host = url.hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');

@@ -62,7 +62,7 @@ export async function upstreamRequest<T>(
         throw new UpstreamError(controller.signal.aborted ? 504 : 502);
       }
       if (!response.ok) {
-        retryable = response.status >= 500;
+        retryable = response.status === 408 || response.status >= 500;
         void response.body?.cancel().catch(() => {});
         throw new UpstreamError(response.status);
       }
