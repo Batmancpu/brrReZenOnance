@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import type { Config } from '../config.js';
 import type { QobuzProvider, QobuzStream, QobuzTrack, Quality } from '../types.js';
-import { UpstreamError } from './http.js';
+import { upstreamRequest, jsonResponse } from './request.js';
+import { currentSignal, UpstreamError } from './request.js';
 
 export class LastBabeProvider implements QobuzProvider {
   constructor(private readonly config: Config) {}
   private resolvedBaseUrl?: string;
   private resolvedExpiresAt = 0;
-  private resolving?: Promise<string>;
 
   async search(query: string, _quality: Quality, _atmos: string): Promise<QobuzTrack[]> {
     const body = await this.request('/search', { q: query });
@@ -35,31 +35,7 @@ export class LastBabeProvider implements QobuzProvider {
     const base = await this.resolveBaseUrl();
     const url = new URL(path.replace(/^\/+/, ''), base.endsWith('/') ? base : `${base}/`);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-    let lastError: unknown;
-    const maxAttempts = Math.max(this.config.upstreamRetries ?? 1, 2);
-    for (let attempt = 0; attempt <= maxAttempts; attempt += 1) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), this.config.requestTimeoutMs);
-      try {
-        const response = await fetch(url, { headers: { accept: 'application/json' }, signal: controller.signal });
-        let body: unknown;
-        try { body = await response.json(); } catch { throw new UpstreamError(502, 'LastBabe returned invalid JSON'); }
-        if (!response.ok) {
-          const error = new UpstreamError(retryable(response.status) ? 502 : response.status === 404 ? 404 : 400, 'LastBabe backend request failed');
-          if (!retryable(response.status) || attempt >= maxAttempts) throw error;
-          lastError = error;
-        } else return body;
-      } catch (error) {
-        lastError = error;
-        if (error instanceof UpstreamError) {
-          if (error.status !== 502 || attempt >= maxAttempts) throw error;
-        }
-      } finally { clearTimeout(timeout); }
-      if (attempt < maxAttempts) {
-        await delay(200 * (2 ** attempt) + Math.floor(Math.random() * 100));
-      }
-    }
-    throw lastError instanceof UpstreamError ? lastError : new UpstreamError(502, 'LastBabe backend request failed');
+    return upstreamRequest(this, this.config, url, { headers: { accept: 'application/json' } }, jsonResponse);
   }
 
   private async resolveBaseUrl(): Promise<string> {
@@ -67,21 +43,19 @@ export class LastBabeProvider implements QobuzProvider {
     if (!configured) throw new UpstreamError(502, 'LastBabe backend is not configured');
     if (!configured.includes('lastbabe.velixir.run') || /\/e\/[^/]+\/[^/]+/.test(configured)) return configured.replace(/\/$/, '');
     if (this.resolvedBaseUrl && Date.now() < this.resolvedExpiresAt - 60_000) return this.resolvedBaseUrl;
-    this.resolving ??= this.mintFreshUrl(configured).finally(() => { this.resolving = undefined; });
-    return this.resolving;
+    return this.mintFreshUrl(configured);
   }
 
   private async mintFreshUrl(landingUrl: string): Promise<string> {
     const root = landingUrl.endsWith('/') ? landingUrl : `${landingUrl}/`;
-    const challengeResponse = await fetch(`${root}challenge`, { signal: AbortSignal.timeout(Math.max(this.config.requestTimeoutMs, 15000)) });
-    if (!challengeResponse.ok) throw new UpstreamError(502, 'LastBabe challenge failed');
-    const challenge = await challengeResponse.json() as { challenge?: unknown; difficulty?: unknown };
+    const challenge = await upstreamRequest(this, this.config, `${root}challenge`, {}, jsonResponse) as { challenge?: unknown; difficulty?: unknown };
     if (typeof challenge.challenge !== 'string') throw new UpstreamError(502, 'LastBabe challenge was malformed');
     const difficulty = typeof challenge.difficulty === 'number' && challenge.difficulty >= 1 && challenge.difficulty <= 8 ? challenge.difficulty : 4;
     const prefix = '0'.repeat(difficulty);
     let nonce = 0;
     let found: string | undefined;
     while (!found) {
+      currentSignal()?.throwIfAborted();
       for (let i = 0; i < 20_000; i += 1) {
         nonce += 1;
         const candidate = String(nonce);
@@ -89,13 +63,10 @@ export class LastBabeProvider implements QobuzProvider {
       }
       if (!found) await new Promise(resolve => setImmediate(resolve));
     }
-    const mintResponse = await fetch(`${root}mint`, {
+    const minted = await upstreamRequest(this, this.config, `${root}mint`, {
       method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ challenge: challenge.challenge, nonce: found }),
-      signal: AbortSignal.timeout(Math.max(this.config.requestTimeoutMs, 15000)),
-    });
-    if (!mintResponse.ok) throw new UpstreamError(502, 'LastBabe mint failed');
-    const minted = await mintResponse.json() as { manifestUrl?: unknown; addonUrl?: unknown; expiresAt?: unknown };
+    }, jsonResponse) as { manifestUrl?: unknown; addonUrl?: unknown; expiresAt?: unknown };
     const manifestUrl = typeof minted.manifestUrl === 'string' ? minted.manifestUrl : typeof minted.addonUrl === 'string' ? minted.addonUrl : undefined;
     if (!manifestUrl || !/^https:\/\//i.test(manifestUrl)) throw new UpstreamError(502, 'LastBabe mint response was malformed');
     const base = manifestUrl.replace(/\/manifest\.json$/, '').replace(/\/$/, '');
@@ -123,5 +94,3 @@ function toTrack(raw: Record<string, unknown>): QobuzTrack | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null; }
 function stringValue(value: unknown): string | undefined { return typeof value === 'string' ? value : undefined; }
-function retryable(status: number): boolean { return status === 408 || status === 425 || status === 429 || status >= 500; }
-function delay(ms: number): Promise<void> { return new Promise(resolve => setTimeout(resolve, ms)); }

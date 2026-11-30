@@ -1,6 +1,6 @@
 import type { Config } from '../config.js';
 import type { QobuzProvider, QobuzStream, QobuzTrack, Quality } from '../types.js';
-import { UpstreamError } from './http.js';
+import { upstreamRequest, jsonResponse } from './request.js';
 
 type RecordValue = Record<string, unknown>;
 
@@ -36,58 +36,7 @@ export class RemoteAddonProvider implements QobuzProvider {
     const base = this.configuredBaseUrl ?? this.config.deezerBaseUrl ?? 'https://dzr.tabs-vs-spaces.wtf';
     const url = new URL(path.replace(/^\/+/, ''), base.endsWith('/') ? base : `${base}/`);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-
-    const maxAttempts = Math.max(this.config.upstreamRetries ?? 1, 2);
-    let lastError: unknown;
-
-    for (let attempt = 0; attempt <= maxAttempts; attempt += 1) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), Math.max(this.config.requestTimeoutMs, 10000));
-      try {
-        const response = await fetch(url, {
-          headers: {
-            accept: 'application/json',
-            'user-agent': 'BitChord-Addon/1.0',
-          },
-          signal: controller.signal,
-        });
-
-        let body: unknown;
-        try {
-          body = await response.json();
-        } catch {
-          const err = new UpstreamError(502, 'Remote provider returned invalid JSON');
-          lastError = err;
-          if (attempt >= maxAttempts) throw err;
-          await delay(backoffWithJitter(attempt));
-          continue;
-        }
-
-        if (!response.ok) {
-          const status = response.status;
-          const retryable = isRetryableStatus(status);
-          const err = new UpstreamError(retryable ? 502 : status === 404 ? 404 : 400, 'Remote provider request failed');
-          lastError = err;
-          if (!retryable || attempt >= maxAttempts) throw err;
-          await delay(backoffWithJitter(attempt));
-          continue;
-        }
-
-        return body;
-      } catch (error) {
-        lastError = error;
-        if (error instanceof UpstreamError) {
-          if (error.status !== 502 || attempt >= maxAttempts) throw error;
-        } else if (attempt >= maxAttempts) {
-          throw new UpstreamError(502, 'Remote provider request failed');
-        }
-        await delay(backoffWithJitter(attempt));
-      } finally {
-        clearTimeout(timeout);
-      }
-    }
-
-    throw lastError instanceof UpstreamError ? lastError : new UpstreamError(502, 'Remote provider request failed');
+    return upstreamRequest(this, this.config, url, { headers: { accept: 'application/json' } }, jsonResponse);
   }
 }
 
@@ -111,16 +60,5 @@ function toTrack(raw: RecordValue): QobuzTrack | null {
   };
 }
 
-function isRetryableStatus(status: number): boolean {
-  return status === 408 || status === 425 || status === 429 || status >= 500;
-}
-
-function backoffWithJitter(attempt: number): number {
-  return 200 * (2 ** attempt) + Math.floor(Math.random() * 100);
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
 
 function isRecord(value: unknown): value is RecordValue { return typeof value === 'object' && value !== null; }

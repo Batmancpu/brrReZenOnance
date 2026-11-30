@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { app } from '../src/server.js';
+// Exercise legacy portal behavior with the in-memory database, never a live Supabase.
+process.env.ADDON_SECRET_PATH = '';
+process.env.DISABLE_SUPABASE = 'false';
+process.env.SUPABASE_URL = '';
+process.env.SUPABASE_KEY = '';
+const { app } = await import('../src/server.js');
 import { publicId } from '../src/normalize.js';
 import { loadConfig } from '../src/config.js';
 
@@ -42,9 +47,10 @@ test('GET /manifest.json returns valid BitChord contract', async () => {
   const res = await app.inject({ method: 'GET', url: '/manifest.json' });
   assert.equal(res.statusCode, 200);
   const data = JSON.parse(res.payload);
-  assert.equal(data.id, 'com.bitchord.qobuz');
+  assert.equal(data.id, 'com.brrmusic.rezenonance');
   assert.deepEqual(data.resources, ['search', 'stream']);
   assert.equal(data.allowDownloads, 0);
+  assert.equal(data.checkValidLossless, 0);
   assert.ok(Array.isArray(data.settings));
 });
 
@@ -52,7 +58,7 @@ test('GET /u/:userSlug/manifest.json returns valid personal gateway manifest', a
   const res = await app.inject({ method: 'GET', url: '/u/user-abc-123/manifest.json' });
   assert.equal(res.statusCode, 200);
   const data = JSON.parse(res.payload);
-  assert.equal(data.id, 'com.bitchord.qobuz');
+  assert.equal(data.id, 'com.brrmusic.rezenonance');
   assert.deepEqual(data.resources, ['search', 'stream']);
   assert.equal(data.allowDownloads, 0);
 });
@@ -95,8 +101,8 @@ test('GET /api/auth/config returns Supabase config', async () => {
   const res = await app.inject({ method: 'GET', url: '/api/auth/config' });
   assert.equal(res.statusCode, 200);
   const data = JSON.parse(res.payload);
-  assert.ok(data.supabaseUrl);
-  assert.ok(data.supabaseKey);
+  assert.equal(data.supabaseUrl, config.supabaseUrl);
+  assert.equal(data.supabaseKey, config.supabaseKey);
 });
 
 test('POST /api/user/claim-addon enforces anti-sybil and sets __rz_tracker cookie', async () => {

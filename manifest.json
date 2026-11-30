@@ -1,9 +1,10 @@
 {
-  "id": "com.bitchord.qobuz",
-  "name": "Qobuz",
+  "id": "com.brrmusic.rezenonance",
+  "name": "brrReZenOnance",
   "version": "1.0.0",
   "resources": ["search", "stream"],
   "allowDownloads": 0,
+  "checkValidLossless": 0,
   "settings": [
     {
       "key": "quality",
